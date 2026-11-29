@@ -6,11 +6,11 @@
 
 const POLL_ALARM = "manga-list-poll";
 const FIND_URL =
-  "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/find";
+  "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/db/manga-list/find";
 const ALL_URL =
-  "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/all";
+  "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/db/manga-list/all";
 const UPDATE_URL =
-  "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/update";
+  "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/db/manga-list/update";
 const MANGA_LIST_ETAG_KEY = "manga-list-etag";
 const ALL_MANGA_CACHE_KEY = "all-manga-cache";
 const PENDING_SERVER_SYNC_KEY = "pending-server-sync";
@@ -274,7 +274,7 @@ describe("background.js", () => {
       await flushAll();
 
       expect(global.fetch).toHaveBeenCalledWith(
-        "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/setSource/testuser",
+        "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/db/manga-list/setSource/testuser",
         expect.objectContaining({
           method: "POST",
           body: JSON.stringify({ title: "new-series" }),
@@ -307,7 +307,7 @@ describe("background.js", () => {
       await flushAll();
 
       expect(global.fetch).toHaveBeenCalledWith(
-        "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/update_chapter/testuser",
+        "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/db/manga-list/update_chapter/testuser",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -339,7 +339,7 @@ describe("background.js", () => {
       await flushAll();
 
       expect(global.fetch).toHaveBeenCalledWith(
-        "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/update_chapter/testuser",
+        "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/db/manga-list/update_chapter/testuser",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -369,7 +369,7 @@ describe("background.js", () => {
       await flushAll();
 
       expect(global.fetch).toHaveBeenCalledWith(
-        "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/update_chapter/testuser",
+        "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/db/manga-list/update_chapter/testuser",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

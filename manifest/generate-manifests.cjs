@@ -9,7 +9,7 @@ const writeJson = (file, value) =>
 
 const packageJson = readJson(path.join(manifestDir, "../package.json"));
 const supportedSites = readJson(path.join(manifestDir, "supported-sites.json"));
-const apiHostPermission = "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/*";
+const apiHostPermission = "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/*";
 const target = process.argv[2];
 
 if (target && !["chrome", "firefox"].includes(target)) {

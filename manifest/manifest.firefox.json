@@ -1,7 +1,7 @@
 {
   "name": "Reddit Manga List",
   "description": "Scrapes manga from reddit/r/manga and common scantalation sites then adds to your reading list",
-  "version": "0.60.0",
+  "version": "0.61.0",
   "manifest_version": 3,
   "background": {
     "scripts": [
@@ -85,6 +85,6 @@
     }
   },
   "host_permissions": [
-    "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/*"
+    "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/*"
   ]
 }
