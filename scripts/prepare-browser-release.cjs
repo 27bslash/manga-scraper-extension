@@ -25,6 +25,9 @@ const npx = process.platform === "win32" ? "npx.cmd" : "npx";
 const releaseDir = path.join(root, "release");
 const buildDir = path.join(root, "build");
 const buildEnv = { ...process.env, INLINE_RUNTIME_CHUNK: "false" };
+// Dev controls are only enabled by the explicit local *:dev build scripts.
+// Force them off for store packages, even if the caller's shell enables them.
+buildEnv.REACT_APP_DEV_CONTROLS = "false";
 
 fs.mkdirSync(releaseDir, { recursive: true });
 run(process.execPath, ["manifest/generate-manifests.cjs", browser]);

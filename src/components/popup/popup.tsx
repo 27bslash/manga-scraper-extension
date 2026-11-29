@@ -5,9 +5,7 @@ import { createTheme } from "@mui/material";
 import CssBaseline from "@mui/material/CssBaseline";
 import Manga, { AllManga } from "../../types/manga";
 
-const devEnv = typeof process !== "undefined" ? process.env : undefined;
-const devControlsEnabled =
-  devEnv?.NODE_ENV !== "production" || devEnv?.REACT_APP_DEV_CONTROLS === "true";
+const devControlsEnabled = process.env.REACT_APP_DEV_CONTROLS === "true";
 
 type PopupProps = {
   allManga?: AllManga[];
