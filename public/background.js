@@ -12,7 +12,7 @@ const POLL_ALARM = "manga-list-poll";
 const POLL_PERIOD_MINUTES = 30;
 const ALL_MANGA_CACHE_TTL_MS = 720 * 60 * 60 * 1000; // 720 hours
 const API_BASE =
-  "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list";
+  "https://4sgwz3gplb.execute-api.us-east-1.amazonaws.com/dev/db/manga-list";
 const WRITE_METHODS = new Set(["insert", "update", "delete", "setSource"]);
 const UPDATE_DEBOUNCE_MS = 4000;
 const INSERT_DEBOUNCE_MS = 2000;
