@@ -1,6 +1,6 @@
 {
   "name": "chrome-extension",
-  "version": "0.1.0",
+  "version": "0.33.0",
   "private": true,
   "dependencies": {
     "@craco/craco": "^6.4.3",
@@ -26,15 +26,19 @@
   "scripts": {
     "dev": "webpack --watch",
     "start": "web-ext run --source-dir=build",
+    "start:chrome": "npm run move-chrome-manifest && npm run build && web-ext run --source-dir=build --target=chromium",
     "start-ui": "set REACT_APP_POPUP_MODE=standard&& react-scripts start",
     "start-ui:extension": "set REACT_APP_POPUP_MODE=extension&& react-scripts start",
     "build": "set INLINE_RUNTIME_CHUNK=false && craco build",
+    "build:dev": "set REACT_APP_DEV_CONTROLS=true&& npm run build",
     "test": "react-scripts test",
     "release": "semantic-release",
     "local-release": "semantic-release --dry-run",
     "eject": "react-scripts eject",
     "build-firefox": "npm run move-firefox-manifest && npm run build && npm run zip && run zip source",
     "build-chrome": "npm run move-chrome-manifest && npm run build && npm run zip",
+    "build-chrome:dev": "set REACT_APP_DEV_CONTROLS=true&& npm run build-chrome",
+    "build-firefox:dev": "set REACT_APP_DEV_CONTROLS=true&& npm run build-firefox",
     "move-firefox-manifest": "node manifest\\firefox-manifest.js",
     "move-chrome-manifest": "node manifest\\chrome-manifest.js",
     "zip": "node manifest\\zip.js",

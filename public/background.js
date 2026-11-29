@@ -10,11 +10,24 @@ const OFFSCREEN_BG_LOG_PREFIX = "[offscreen:bg]";
 const FIREFOX_KEEPALIVE_ALARM = "firefox-keepalive";
 const POLL_ALARM = "manga-list-poll";
 const POLL_PERIOD_MINUTES = 30;
-const ALL_MANGA_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const ALL_MANGA_CACHE_TTL_MS = 720 * 60 * 60 * 1000; // 720 hours
+const API_BASE =
+  "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list";
+const WRITE_METHODS = new Set(["insert", "update", "delete", "setSource"]);
+const UPDATE_DEBOUNCE_MS = 4000;
+const INSERT_DEBOUNCE_MS = 2000;
+const MANGA_LIST_ETAG_KEY = "manga-list-etag";
+const ALL_MANGA_CACHE_KEY = "all-manga-cache";
+const PENDING_SERVER_SYNC_KEY = "pending-server-sync";
+const SYNC_BACKSTOP_ALARM = "manga-list-sync-backstop";
+const SYNC_BACKSTOP_MINUTES = 5;
 let offscreenCreating = null;
 const actionApi = chrome.action || chrome.browserAction;
 let allMangaCache = null;
 let allMangaCacheFetchedAt = 0;
+const pendingInserts = new Map();
+const insertedTitlesThisSession = new Set();
+let lastSuccessfulUpdate = null;
 const LAST_POPUP_OPENED_AT_KEY = "last-popup-opened-at";
 
 chrome.runtime.onInstalled.addListener((details) => {
@@ -32,7 +45,7 @@ chrome.runtime.onInstalled.addListener((details) => {
     "initializing extension; ensuring keepalive strategy and starting polling",
   );
   ensureKeepaliveStrategy();
-  ensurePollAlarm();
+  ensurePollAlarm(details.reason === "update");
   updateStorage();
 });
 chrome.runtime.onStartup.addListener(() => {
@@ -77,6 +90,51 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
 
+  if (message.type === "markDirty") {
+    void markServerSyncPending().catch((error) => {
+      console.error("Failed to mark server sync pending:", error);
+    });
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (message.type === "flushUpdates") {
+    (async () => {
+      const flushed = await flushPendingServerSync().catch((error) => {
+        console.error("Failed to flush manga list:", error);
+        return false;
+      });
+      if (await isServerSyncPending()) {
+        scheduleSyncBackstop();
+      }
+      sendResponse({ flushed });
+    })();
+    return true;
+  }
+
+  if (message.type === "devSwitchUser") {
+    (async () => {
+      const userId = String(message.userId || "").trim();
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(userId)) {
+        sendResponse({ ok: false, error: "Invalid user id" });
+        return;
+      }
+      try {
+        await storageSetSingle("id", userId);
+        await storageRemoveSingle("manga-list");
+        await storageRemoveSingle(MANGA_LIST_ETAG_KEY);
+        await storageRemoveSingle(PENDING_SERVER_SYNC_KEY);
+        resetUserSessionState();
+        await updateStorage();
+        updateBadgeText();
+        sendResponse({ ok: true, userId });
+      } catch (error) {
+        console.error("Failed to switch dev user:", error);
+        sendResponse({ ok: false, error: String(error) });
+      }
+    })();
+    return true;
+  }
   if (message.type === "getAllManga") {
     (async () => {
       try {
@@ -89,8 +147,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
     return true;
   }
+  if (message.type === "updateChapter") {
+    (async () => {
+      try {
+        const response = await postChapterUpdate(message.data);
+        sendResponse({ updateChapter: response, data: message.data });
+      } catch (error) {
+        console.error("Failed to update chapter:", error);
+        sendResponse({ updateChapter: null, data: message.data });
+      }
+    })();
+    return true;
+  }
   if (message.type === "linkClicked") {
     chrome.storage.local.set({ showOverlay: false });
+    return true;
+  }
+  if (!WRITE_METHODS.has(message.type)) {
+    console.warn("Ignoring unknown message type:", message.type);
+    return;
+  }
+  if (message.type === "update") {
+    queueFullListUpdate(message.data, sendResponse);
+    return true;
+  }
+  if (message.type === "insert") {
+    queueInsert(message.data, sendResponse);
     return true;
   }
   console.log(message.type);
@@ -111,6 +193,16 @@ if (chrome.alarms?.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === FIREFOX_KEEPALIVE_ALARM) {
       console.log(`${OFFSCREEN_BG_LOG_PREFIX} Firefox keepalive alarm fired.`);
+      return;
+    }
+    if (alarm.name === SYNC_BACKSTOP_ALARM) {
+      console.log("Sync backstop alarm fired.");
+      void (async () => {
+        await flushPendingServerSync();
+        if (await isServerSyncPending()) {
+          scheduleSyncBackstop();
+        }
+      })();
       return;
     }
     if (alarm.name === POLL_ALARM) {
@@ -175,7 +267,7 @@ function ensureKeepaliveStrategy() {
 //   });
 // }
 
-function ensurePollAlarm() {
+function ensurePollAlarm(recreate = false) {
   if (!chrome.alarms?.create || !chrome.alarms?.get) {
     console.warn(
       `${OFFSCREEN_BG_LOG_PREFIX} Alarms API unavailable; polling cannot be enabled.`,
@@ -193,18 +285,62 @@ function ensurePollAlarm() {
       return;
     }
 
-    if (existingAlarm) {
+    if (existingAlarm && !recreate) {
       return;
     }
-
-    chrome.alarms.create(POLL_ALARM, {
-      periodInMinutes: POLL_PERIOD_MINUTES,
-    });
-    console.log(`${OFFSCREEN_BG_LOG_PREFIX} Poll alarm created.`, {
-      name: POLL_ALARM,
-      periodInMinutes: POLL_PERIOD_MINUTES,
+    void getUser().then((user) => {
+      const delayInMinutes = pollJitterMinutes(user || "anonymous");
+      chrome.alarms.create(POLL_ALARM, {
+        delayInMinutes,
+        periodInMinutes: POLL_PERIOD_MINUTES,
+      });
+      console.log(`${OFFSCREEN_BG_LOG_PREFIX} Poll alarm created.`, {
+        name: POLL_ALARM,
+        delayInMinutes,
+        periodInMinutes: POLL_PERIOD_MINUTES,
+      });
     });
   });
+}
+
+function pollJitterMinutes(userId, window = POLL_PERIOD_MINUTES) {
+  let hash = 2166136261;
+  for (let i = 0; i < userId.length; i++) {
+    hash ^= userId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % window;
+}
+
+function toChapterNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+// Keep in sync with isMangaUnread in src/utils/mangaUtils.ts so the badge and
+// the popup's unread list always agree. Read status follows the currently
+// selected source, then the aggregated "any" source, then the top-level
+// chapter values. The stored `read` flag is deprecated and ignored.
+function isMangaUnread(manga) {
+  const sources = (manga && manga.sources) || {};
+  const sourceKeys = [manga && manga.current_source, "any"];
+  for (const key of sourceKeys) {
+    if (!key) continue;
+    const source = sources[key];
+    if (!source) continue;
+    const chapter = toChapterNumber(source.chapter);
+    const latest = toChapterNumber(source.latest);
+    if (chapter !== null && latest !== null) {
+      return chapter < latest;
+    }
+  }
+  const chapter = toChapterNumber(manga && manga.chapter);
+  const latest = toChapterNumber(manga && manga.latest);
+  if (chapter !== null && latest !== null) {
+    return chapter < latest;
+  }
+  return false;
 }
 
 function updateBadgeText() {
@@ -216,23 +352,7 @@ function updateBadgeText() {
       try {
         const mangaList = result["manga-list"] || [];
         const lastPopupOpenedAt = Number(result[LAST_POPUP_OPENED_AT_KEY] || 0);
-        const unread = mangaList.filter((mangaItem) => {
-          if (
-            mangaItem.sources?.[mangaItem.current_source] &&
-            mangaItem.sources[mangaItem.current_source].chapter
-          ) {
-            if (
-              +mangaItem.sources[mangaItem.current_source].chapter <
-              +mangaItem.sources[mangaItem.current_source].latest
-            ) {
-              return true;
-            }
-          } else {
-            // console.log("no chapter", x.title, x.current_source, x.read);
-            return !mangaItem.read;
-          }
-          return false;
-        });
+        const unread = mangaList.filter(isMangaUnread);
         const currentTime = Date.now() / 1000;
         const recentUnread = unread.filter((mangaItem) => {
           const updatedAt = Number(
@@ -457,21 +577,223 @@ async function ensureOffscreenDocument() {
 }
 // https://0npgter010.execute-api.eu-west-2.amazonaws.com/dev/db/manga-list/find/test
 
+function storageGetSingle(key) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get([key], (result) => {
+      resolve(result[key] ?? null);
+    });
+  });
+}
+
+function storageSetSingle(key, value) {
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [key]: value }, resolve);
+  });
+}
+
+function storageRemoveSingle(key) {
+  return new Promise((resolve) => {
+    chrome.storage.local.remove([key], resolve);
+  });
+}
+
+async function markServerSyncPending() {
+  await storageSetSingle(PENDING_SERVER_SYNC_KEY, Date.now());
+  scheduleSyncBackstop();
+}
+
+async function isServerSyncPending() {
+  return (await storageGetSingle(PENDING_SERVER_SYNC_KEY)) != null;
+}
+
+function scheduleSyncBackstop() {
+  if (!chrome.alarms?.create) {
+    return;
+  }
+  // Re-created on every local write, so the flush trails the reading session
+  // (rarely fires mid-session) instead of posting once per chapter.
+  chrome.alarms.create(SYNC_BACKSTOP_ALARM, {
+    delayInMinutes: SYNC_BACKSTOP_MINUTES,
+  });
+}
+
+async function clearServerSyncIfListUnchanged(postedData) {
+  if (!(await isServerSyncPending())) {
+    return;
+  }
+  const current = (await storageGetSingle("manga-list")) || [];
+  if (JSON.stringify(current) === JSON.stringify(postedData)) {
+    await storageRemoveSingle(PENDING_SERVER_SYNC_KEY);
+  } else {
+    console.log(
+      "Local list changed while the update POST was in flight; keeping pending flag.",
+    );
+  }
+}
+
+// Posts the local list only if there are unsynced changes. Returns true when
+// the server write succeeded (the pending flag itself may legitimately remain
+// if a newer change landed mid-flight).
+async function flushPendingServerSync() {
+  if (pendingFullListUpdate) {
+    // A debounced popup update is already queued and carries the same list.
+    return false;
+  }
+  if (!(await isServerSyncPending())) {
+    return false;
+  }
+  const list = (await storageGetSingle("manga-list")) || [];
+  try {
+    await postData("update", list);
+    return true;
+  } catch (error) {
+    console.error("Failed to flush pending manga list update:", error);
+    return false;
+  }
+}
+
+let pendingFullListUpdate = null;
+
+function resetUserSessionState() {
+  if (pendingFullListUpdate?.timer) {
+    clearTimeout(pendingFullListUpdate.timer);
+  }
+  pendingFullListUpdate = null;
+  pendingInserts.forEach((pending) => {
+    if (pending.timer) clearTimeout(pending.timer);
+  });
+  pendingInserts.clear();
+  insertedTitlesThisSession.clear();
+  lastSuccessfulUpdate = null;
+}
+
+function queueFullListUpdate(data, sendResponse) {
+  const serialized = JSON.stringify(data || []);
+  if (serialized === lastSuccessfulUpdate) {
+    sendResponse({ update: { success: true, unchanged: true }, data });
+    return;
+  }
+  if (!pendingFullListUpdate) {
+    pendingFullListUpdate = { data, waiters: [] };
+  } else {
+    pendingFullListUpdate.data = data;
+  }
+  pendingFullListUpdate.waiters.push(sendResponse);
+  if (pendingFullListUpdate.timer) {
+    return;
+  }
+  pendingFullListUpdate.timer = setTimeout(() => {
+    const { data: latestData, waiters } = pendingFullListUpdate;
+    pendingFullListUpdate = null;
+    const latestSerialized = JSON.stringify(latestData || []);
+    if (latestSerialized === lastSuccessfulUpdate) {
+      waiters.forEach((waiter) =>
+        waiter({ update: { success: true, unchanged: true }, data: latestData }),
+      );
+      return;
+    }
+    void postData("update", latestData)
+      .then((response) => {
+        if (response !== null) lastSuccessfulUpdate = latestSerialized;
+        const payload = { update: response, data: latestData };
+        waiters.forEach((waiter) => {
+          try {
+            waiter(payload);
+          } catch (error) {
+            console.error("Failed to deliver update response:", error);
+          }
+        });
+      })
+      .catch((error) => {
+        console.error("Failed to post manga list update:", error);
+        waiters.forEach((waiter) => {
+          try {
+            waiter({ update: null, data: latestData });
+          } catch (waiterError) {
+            console.error("Failed to deliver update response:", waiterError);
+          }
+        });
+      });
+  }, UPDATE_DEBOUNCE_MS);
+}
+
+function queueInsert(data, sendResponse) {
+  const title = String(data?.title || "").trim().toLowerCase();
+  if (!title) {
+    sendResponse({ insert: null, data });
+    return;
+  }
+  if (insertedTitlesThisSession.has(title)) {
+    sendResponse({ insert: { success: true, duplicate: true }, data });
+    return;
+  }
+  let pending = pendingInserts.get(title);
+  if (!pending) {
+    pending = { data, waiters: [], timer: null };
+    pendingInserts.set(title, pending);
+  } else {
+    pending.data = data;
+  }
+  pending.waiters.push(sendResponse);
+  if (pending.sending) return;
+  if (pending.timer) clearTimeout(pending.timer);
+  pending.timer = setTimeout(() => {
+    pending.sending = true;
+    void postData("insert", pending.data)
+      .then((response) => {
+        if (response !== null) insertedTitlesThisSession.add(title);
+        pendingInserts.delete(title);
+        pending.waiters.forEach((waiter) =>
+          waiter({ insert: response, data: pending.data }),
+        );
+      })
+      .catch((error) => {
+        console.error("Failed to post manga insert:", error);
+        pendingInserts.delete(title);
+        pending.waiters.forEach((waiter) =>
+          waiter({ insert: null, data: pending.data }),
+        );
+      });
+  }, INSERT_DEBOUNCE_MS);
+}
+
 async function updateStorage() {
   const user = await getUser();
   if (!user) {
     return false;
   }
+  if (await isServerSyncPending()) {
+    // Push the local list before pulling, otherwise the server's stale copy
+    // would overwrite chapter progress that has not been synced yet.
+    const flushed = await flushPendingServerSync();
+    if (flushed) {
+      console.log("Flushed unsynced local changes; skipping pull this cycle.");
+    } else {
+      console.warn(
+        "Skipping manga list pull: local changes are not synced yet.",
+      );
+    }
+    return false;
+  }
   try {
-    const res = await fetch(
-      `https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/find/${user}`,
-    );
+    const etag = await storageGetSingle(MANGA_LIST_ETAG_KEY);
+    const res = etag
+      ? await fetchWithTimeout(`${API_BASE}/find/${user}`, {
+          headers: { "If-None-Match": etag },
+        })
+      : await fetchWithTimeout(`${API_BASE}/find/${user}`);
+    if (res.status === 304) {
+      console.log("Manga list unchanged (304)");
+      return false;
+    }
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
+    const nextEtag = res.headers?.get?.("ETag") || null;
     const json = await res.json();
-    const mangaList = json["manga-list"] || [];
+    const mangaList = json?.["manga-list"] || [];
     const changed = await setMangaListIfChanged(mangaList);
+    await storageSetSingle(MANGA_LIST_ETAG_KEY, nextEtag);
     updateBadgeText();
     return changed;
   } catch (error) {
@@ -480,19 +802,42 @@ async function updateStorage() {
   }
 }
 
+async function postChapterUpdate(data) {
+  const user = await getUser();
+  if (!user) return null;
+
+  const body = Array.isArray(data) ? { updates: data } : data;
+  const response = await fetchWithTimeout(`${API_BASE}/update_chapter/${user}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
 async function postData(method, data) {
   const user = await getUser();
   if (!user) return null;
 
-  const url = `https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/${method}/${user}`;
-  const response = await fetch(url, {
+  const url = `${API_BASE}/${method}/${user}`;
+  const response = await fetchWithTimeout(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
 
   const json = await response.json();
-  if (json["manga-list"]) {
+  if (method === "update") {
+    // Local storage is the source of truth for this write; applying the
+    // server's echo could clobber a chapter advance that landed mid-flight.
+    await clearServerSyncIfListUnchanged(data);
+  } else if (json["manga-list"]) {
     await setMangaListIfChanged(json["manga-list"]);
   } else if (method === "insert") {
     const source_string = {
@@ -516,11 +861,36 @@ async function postData(method, data) {
     };
     console.log("Manga to add:", manga, method);
     chrome.storage.local.get("manga-list", (result) => {
-      result["manga-list"].push(manga);
-      chrome.storage.local.set({ "manga-list": result["manga-list"] });
+      const list = result["manga-list"] || [];
+      if (!list.some((entry) => entry.title === manga.title)) {
+        list.push(manga);
+        chrome.storage.local.set({ "manga-list": list });
+      }
     });
   }
   return json;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    let response;
+    try {
+      response = await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (response.status !== 429 || attempt >= 3) {
+      return response;
+    }
+    const retryAfter = Number(response.headers?.get?.("Retry-After"));
+    const exponentialDelay = Math.min(8000, 500 * 2 ** attempt);
+    const delay = Number.isFinite(retryAfter) && retryAfter > 0
+      ? Math.min(30000, retryAfter * 1000)
+      : exponentialDelay + Math.random() * exponentialDelay;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
 }
 
 async function setMangaListIfChanged(nextList) {
@@ -541,31 +911,53 @@ async function setMangaListIfChanged(nextList) {
 }
 
 async function getUser() {
-  return new Promise((resolve) => {
+  const storedId = await new Promise((resolve) => {
     chrome.storage.local.get("id", (result) => {
-      if (!result.id) {
-        initialiseNewUser();
-        resolve(null);
-      } else {
-        resolve(result.id);
-      }
+      resolve(result.id);
     });
   });
+  if (storedId) {
+    return storedId;
+  }
+  try {
+    return await initialiseNewUser();
+  } catch (error) {
+    console.error("Failed to initialise user:", error);
+    return null;
+  }
 }
 
+let userInitPromise = null;
+
 function initialiseNewUser() {
-  const id = String(Date.now());
-  chrome.storage.local.set({
-    id,
-    "manga-list": [],
-    blacklist: [],
-    showOverlay: true,
-  });
-  fetch(
-    `https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/create/${id}`,
-  )
-    .then((res) => console.log("Created user on server:", res))
-    .catch((err) => console.error(err));
+  if (userInitPromise) {
+    return userInitPromise;
+  }
+  userInitPromise = (async () => {
+    const id =
+      typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Array.from(crypto.getRandomValues(new Uint32Array(2))).join("")}`;
+    await new Promise((resolve) => {
+      chrome.storage.local.set(
+        {
+          id,
+          "manga-list": [],
+          blacklist: [],
+          showOverlay: true,
+        },
+        resolve,
+      );
+    });
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/create/${id}`);
+      console.log("Created user on server:", res);
+    } catch (err) {
+      console.error(err);
+    }
+    return id;
+  })();
+  return userInitPromise;
 }
 
 async function fetchAllMangaCached() {
@@ -574,16 +966,46 @@ async function fetchAllMangaCached() {
     return allMangaCache;
   }
 
-  const res = await fetch(
-    "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/dev/db/manga-list/all",
-  );
+  // Persisted copy survives service-worker restarts, so a popup open only
+  // hits the network when the cache is stale (then just revalidates via ETag).
+  const persisted = await storageGetSingle(ALL_MANGA_CACHE_KEY);
+  if (
+    persisted &&
+    Array.isArray(persisted.data) &&
+    now - persisted.fetchedAt < ALL_MANGA_CACHE_TTL_MS
+  ) {
+    allMangaCache = persisted.data;
+    allMangaCacheFetchedAt = persisted.fetchedAt;
+    return allMangaCache;
+  }
+
+  const res = persisted?.etag
+    ? await fetchWithTimeout(`${API_BASE}/all`, {
+        headers: { "If-None-Match": persisted.etag },
+      })
+    : await fetchWithTimeout(`${API_BASE}/all`);
+  if (res.status === 304 && persisted) {
+    allMangaCache = persisted.data;
+    allMangaCacheFetchedAt = now;
+    await storageSetSingle(ALL_MANGA_CACHE_KEY, {
+      ...persisted,
+      fetchedAt: now,
+    });
+    return allMangaCache;
+  }
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
 
+  const etag = res.headers?.get?.("ETag") || null;
   const data = await res.json();
   allMangaCache = Array.isArray(data) ? data : [];
   allMangaCacheFetchedAt = now;
+  await storageSetSingle(ALL_MANGA_CACHE_KEY, {
+    data: allMangaCache,
+    etag,
+    fetchedAt: now,
+  });
   return allMangaCache;
 }
 // web-ext run in build dir

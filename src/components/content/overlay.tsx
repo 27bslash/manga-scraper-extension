@@ -5,8 +5,15 @@ import { Snackbar } from "@mui/material";
 import ClickAwayListener from "@mui/material/ClickAwayListener";
 import { CustomSnackBar } from "./snackBar";
 import { extractTitle } from "./parseTitle";
+import { getStoredChapterForSource } from "../../utils/mangaUtils";
 
 const LOG_PREFIX = "[manga-updater]";
+
+const toChapterNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+};
 
 const Overlay = (props: { title: string }) => {
   //   console.log("running manga extension", props.title, document.title);
@@ -129,31 +136,60 @@ const Overlay = (props: { title: string }) => {
           storedLatest: storedMangaItem["latest"],
         });
         setShowPrompt(false);
-        if (+data["chapter"] > +storedMangaItem["chapter"]) {
+        const parsedChapter = toChapterNumber(data["chapter"]);
+        const storedChapter = getStoredChapterForSource(
+          storedMangaItem,
+          data["scansite"],
+        );
+        if (
+          parsedChapter !== null &&
+          (storedChapter === null || parsedChapter > storedChapter)
+        ) {
+          const scansite = data["scansite"];
           console.log(
-            `${LOG_PREFIX} chapter advanced ${storedMangaItem["chapter"]} -> ${data["chapter"]} (${storedMangaItem["title"]})`,
+            `${LOG_PREFIX} chapter advanced ${storedChapter} -> ${parsedChapter} (${storedMangaItem["title"]}, ${scansite})`,
           );
-          storedMangaItem["chapter"] = data["chapter"];
-          storedMangaItem["scansite"] = data["scansite"];
-          storedMangaItem["link"] = data["link"];
           if (!storedMangaItem["sources"]) {
             storedMangaItem["sources"] = {};
           }
-          storedMangaItem["sources"][data["scansite"]] = getLatest(
+          storedMangaItem["sources"][scansite] = getLatest(
             storedMangaItem["sources"],
-            data["scansite"],
+            scansite,
             data["chapter"],
           );
-          storedMangaItem["sources"]["any"] =
-            storedMangaItem["sources"][data["scansite"]];
-          storedMangaItem["read"] =
-            +storedMangaItem["chapter"] >= +storedMangaItem["latest"];
+
+          const topChapter = toChapterNumber(storedMangaItem["chapter"]);
+          if (topChapter === null || parsedChapter >= topChapter) {
+            storedMangaItem["chapter"] = data["chapter"];
+            storedMangaItem["scansite"] = scansite;
+            storedMangaItem["link"] = data["link"];
+          }
+
+          const anySource = storedMangaItem["sources"]["any"];
+          const anyChapter = toChapterNumber(anySource?.chapter);
+          if (
+            !anySource ||
+            scansite === storedMangaItem["current_source"] ||
+            anyChapter === null ||
+            parsedChapter >= anyChapter
+          ) {
+            storedMangaItem["sources"]["any"] =
+              storedMangaItem["sources"][scansite];
+          }
+
+          const currentSource = storedMangaItem["current_source"];
+          const readSource = currentSource
+            ? storedMangaItem["sources"][currentSource]
+            : undefined;
+          storedMangaItem["read"] = readSource
+            ? +readSource["chapter"] >= +readSource["latest"]
+            : +storedMangaItem["chapter"] >= +storedMangaItem["latest"];
           console.log(`${LOG_PREFIX} updated series info`, storedMangaItem);
-          updateManga(storedMangaItem);
+          updateManga(storedMangaItem, data);
           updatePrompt(false);
         } else {
           console.log(
-            `${LOG_PREFIX} no update: parsed chapter ${data["chapter"]} <= stored ${storedMangaItem["chapter"]}`,
+            `${LOG_PREFIX} no update: parsed chapter ${data["chapter"]} <= stored ${JSON.stringify(storedMangaItem)}`,
           );
         }
       });
@@ -356,54 +392,71 @@ const addNewManga = (data: any, updatePrompt: (x: boolean) => void) => {
   updatePrompt(false);
 };
 
-const updateManga = (data: any) => {
+const updateManga = (
+  storedManga: any,
+  parsed: { title: string; chapter: string; scansite: string; link: string },
+) => {
   // console.log(url)
   console.log(`${LOG_PREFIX} updateManga: writing`, {
-    title: data["title"],
-    chapter: data["chapter"],
-    scansite: data["scansite"],
-    read: data["read"],
+    title: storedManga["title"],
+    chapter: parsed.chapter,
+    scansite: parsed.scansite,
+    read: storedManga["read"],
   });
   chrome.storage.local.get("manga-list", (result) => {
     let list = result["manga-list"];
     let matched = false;
     for (let i = 0; i < list.length; i++) {
-      if (list[i]["title"] === data["title"]) {
+      if (list[i]["title"] === storedManga["title"]) {
         matched = true;
         console.log("in db", list[i]["title"]);
-        const currentSource = list[i]["current_source"];
         console.log(`${LOG_PREFIX} updateManga: matched stored item`, {
-          title: list[i]["title"],
-          currentSource,
-          oldChapter: list[i]["sources"]?.[currentSource]?.chapter,
-          newChapter: data["chapter"],
-          sourceKeys: Object.keys(list[i]["sources"] || {}),
+          title: storedManga["title"],
+          currentSource: storedManga["current_source"],
+          oldChapter: list[i]["sources"]?.[parsed.scansite]?.chapter,
+          newChapter: parsed.chapter,
+          sourceKeys: Object.keys(storedManga["sources"] || {}),
         });
-        list[i] = data;
-        list[i]["sources"][currentSource].url = data["link"];
-        list[i]["sources"][currentSource].chapter = data["chapter"];
+        list[i] = storedManga;
         break;
       }
     }
     if (!matched) {
       console.warn(
         `${LOG_PREFIX} updateManga: no stored item matched title`,
-        data["title"],
+        storedManga["title"],
       );
     }
     chrome.storage.local.set({ "manga-list": list }, () => {
       console.log(`${LOG_PREFIX} updateManga: local storage written`);
     });
-    chrome.runtime.sendMessage({ type: "update", data: list }, (response) => {
-      if (chrome.runtime.lastError) {
-        console.error(
-          `${LOG_PREFIX} updateManga: sendMessage failed`,
-          chrome.runtime.lastError.message,
-        );
-      } else {
-        console.log(`${LOG_PREFIX} updateManga: sent to background`, response);
-      }
-    });
+    const source = storedManga["sources"]?.[parsed.scansite];
+    chrome.runtime.sendMessage(
+      {
+        type: "updateChapter",
+        data: {
+          title: storedManga["title"],
+          chapter: String(parsed.chapter),
+          current_source: storedManga["current_source"],
+          scansite: parsed.scansite,
+          link: parsed.link,
+          latest: source?.latest,
+          latest_link: source?.latest_link,
+          time_updated: source?.time_updated,
+        },
+      },
+      (response) => {
+        if (chrome.runtime.lastError) {
+          console.error(
+            `${LOG_PREFIX} updateManga: updateChapter failed`,
+            chrome.runtime.lastError.message,
+          );
+          chrome.runtime.sendMessage({ type: "markDirty" }, () => {});
+        } else {
+          console.log(`${LOG_PREFIX} updateManga: chapter update sent`, response);
+        }
+      },
+    );
   });
 };
 

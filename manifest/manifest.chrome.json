@@ -1,7 +1,7 @@
 {
   "name": "Reddit Manga List",
   "description": "Scrapes manga from reddit/r/manga and common scantalation sites and then adds to reading list",
-  "version": "0.32",
+  "version": "0.33.0",
   "manifest_version": 3,
   "background": {
     "service_worker": "background.js"
@@ -13,7 +13,7 @@
   "content_scripts": [
     {
       "matches": [
-        "*://www.asurascans.com/*",
+        "*://asurascans.com/*",
         "*://asuracomic.net/*",
         "*://asuracomic.com/*",
         "*://asuracomic.ru/*",
@@ -59,14 +59,25 @@
         "*://cosmicscans.com/*"
       ],
       "run_at": "document_end",
-      "js": ["static/js/content.js"],
-      "css": ["App.css"]
+      "js": [
+        "static/js/content.js"
+      ],
+      "css": [
+        "App.css"
+      ]
     }
   ],
-  "permissions": ["alarms", "storage"],
+  "permissions": [
+    "alarms",
+    "storage",
+    "offscreen"
+  ],
   "icons": {
     "16": "logo192.png",
     "48": "logo192.png",
     "128": "logo192.png"
-  }
+  },
+  "host_permissions": [
+    "https://kzw5xa1pt0.execute-api.us-east-1.amazonaws.com/*"
+  ]
 }

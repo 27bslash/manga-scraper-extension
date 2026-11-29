@@ -52,6 +52,35 @@ describe("UserMangaList", () => {
     expect(screen.getByRole("tab", { name: "Unread" })).toBeInTheDocument();
   });
 
+  it("counts series whose current source has no chapter as unread", async () => {
+    const manga = makeManga({ title: "missing-chapter", read: false });
+    manga.current_source = "asura";
+    manga.sources = {
+      any: {
+        url: "",
+        chapter: "1",
+        latest: "5",
+        latest_link: "",
+        time_updated: 0,
+        old_chapters: {},
+      },
+      asura: {
+        url: "",
+        latest: "5",
+        latest_link: "",
+        time_updated: 0,
+        old_chapters: {},
+      } as Manga["sources"][string],
+    };
+    seedList([manga]);
+
+    render(<UserMangaList />);
+    await settle();
+
+    expect(screen.getByText(titleRe("missing-chapter"))).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Unread" })).toBeInTheDocument();
+  });
+
   it("shows every series after clicking the All series tab", async () => {
     seedList([
       makeManga({ title: "unread-series", read: false }),

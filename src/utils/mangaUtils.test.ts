@@ -1,4 +1,208 @@
-import { getNextChapterUrl } from './mangaUtils';
+import { getNextChapterUrl, getStoredChapterForSource, isMangaUnread } from './mangaUtils';
+import type Manga from '../types/manga';
+
+const makeManga = (overrides: Partial<Manga> = {}): Manga =>
+  ({
+    title: 'series',
+    chapter: '1',
+    latest: '5',
+    read: false,
+    current_source: 'any',
+    link: '',
+    domain: '',
+    scansite: '',
+    sources: {
+      any: {
+        url: '',
+        chapter: '1',
+        latest: '5',
+        latest_link: '',
+        time_updated: 0,
+        old_chapters: {},
+      },
+    },
+    ...overrides,
+  }) as Manga;
+
+describe('isMangaUnread', () => {
+  it('compares the current source chapter against its latest', () => {
+    const manga = makeManga({
+      current_source: 'asura',
+      sources: {
+        any: {
+          url: '',
+          chapter: '1',
+          latest: '5',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+        asura: {
+          url: '',
+          chapter: '4',
+          latest: '5',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+      },
+    });
+    expect(isMangaUnread(manga)).toBe(true);
+  });
+
+  it('falls back to the any source when current source has no chapter', () => {
+    const manga = makeManga({
+      current_source: 'asura',
+      read: false,
+      sources: {
+        any: {
+          url: '',
+          chapter: '1',
+          latest: '5',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+        asura: {
+          url: '',
+          latest: '5',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        } as Manga['sources'][string],
+      },
+    });
+    expect(isMangaUnread(manga)).toBe(true);
+  });
+
+  it('ignores the deprecated read flag and uses the top-level chapter', () => {
+    const manga = makeManga({
+      current_source: 'asura',
+      read: true,
+      sources: {
+        asura: {
+          url: '',
+          latest: '5',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        } as Manga['sources'][string],
+      },
+    });
+    expect(isMangaUnread(manga)).toBe(true);
+  });
+
+  it('reports unread when the current source lags behind even if read is true', () => {
+    const manga = makeManga({
+      chapter: '129',
+      latest: '129',
+      read: true,
+      current_source: 'asurascans',
+      sources: {
+        any: {
+          url: '',
+          chapter: '129',
+          latest: '129',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+        asurascans: {
+          url: '',
+          chapter: '128',
+          latest: '129',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+      },
+    });
+    expect(isMangaUnread(manga)).toBe(true);
+  });
+
+  it('reports read once the current source catches up', () => {
+    const manga = makeManga({
+      chapter: '129',
+      latest: '129',
+      read: false,
+      current_source: 'asurascans',
+      sources: {
+        any: {
+          url: '',
+          chapter: '129',
+          latest: '129',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+        asurascans: {
+          url: '',
+          chapter: '129',
+          latest: '129',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+      },
+    });
+    expect(isMangaUnread(manga)).toBe(false);
+  });
+
+  it('treats a series caught up to latest as read', () => {
+    const manga = makeManga({
+      chapter: '5',
+      latest: '5',
+      read: false,
+      sources: {
+        any: {
+          url: '',
+          chapter: '5',
+          latest: '5',
+          latest_link: '',
+          time_updated: 0,
+          old_chapters: {},
+        },
+      },
+    });
+    expect(isMangaUnread(manga)).toBe(false);
+  });
+});
+
+describe('getStoredChapterForSource', () => {
+  it('uses the current site source even when current_source and top-level chapter are ahead', () => {
+    const manga = makeManga({
+      chapter: '129',
+      current_source: 'asurascans',
+      sources: {
+        any: {
+          url: '', chapter: '129', latest: '129', latest_link: '', time_updated: 0, old_chapters: {},
+        },
+        asurascans: {
+          url: '', chapter: '128', latest: '129', latest_link: '', time_updated: 0, old_chapters: {},
+        },
+        vortex: {
+          url: '', chapter: '129', latest: '129', latest_link: '', time_updated: 0, old_chapters: {},
+        },
+      },
+    });
+
+    expect(getStoredChapterForSource(manga, 'asurascans')).toBe(128);
+    expect(getStoredChapterForSource(manga, 'vortex')).toBe(129);
+  });
+
+  it('uses chapter zero for an existing source with no saved progress', () => {
+    const manga = makeManga({
+      current_source: 'asura',
+      sources: {
+        asura: {
+          url: '', latest: '5', latest_link: '', time_updated: 0, old_chapters: {},
+        } as Manga['sources'][string],
+      },
+    });
+
+    expect(getStoredChapterForSource(manga, 'asura')).toBe(0);
+  });
+});
 
 describe('getNextChapterUrl', () => {
   it('should return the exact next chapter if available in old_chapters', () => {

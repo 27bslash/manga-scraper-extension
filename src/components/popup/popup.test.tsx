@@ -45,7 +45,9 @@ describe("Popup", () => {
       await settle();
 
       expect(screen.getByRole("tab", { name: "Unread" })).toBeInTheDocument();
-      expect(screen.getByRole("tab", { name: "All series" })).toBeInTheDocument();
+      expect(
+        screen.getByRole("tab", { name: "All series" }),
+      ).toBeInTheDocument();
     } finally {
       globalWithMockChrome.chrome = chromeRef;
     }
@@ -58,5 +60,12 @@ describe("Popup", () => {
     expect(screen.getByRole("tab", { name: "All series" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Add New" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Unread" })).toBeNull();
+    expect(
+      screen.getByText(/start reading on a supported site/i),
+    ).toBeInTheDocument();
+    await act(async () => {
+      screen.getByRole("button", { name: "Supported sites" }).click();
+    });
+    expect(screen.getByText("mangadex.org")).toBeInTheDocument();
   });
 });

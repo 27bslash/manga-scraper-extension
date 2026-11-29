@@ -1,0 +1,120 @@
+name: Extension Release
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-version:
+    name: Create version and GitHub release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.semantic-release.outputs.version }}
+      tag: ${{ steps.semantic-release.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Determine and create release
+        id: semantic-release
+        run: npm run release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release-chrome:
+    name: Build and publish Chrome
+    needs: release-version
+    if: needs.release-version.outputs.version != ''
+    runs-on: ubuntu-latest
+    env:
+      CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+      CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+      CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+      CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+      CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout released version
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-version.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Check Chrome publishing configuration
+        run: node scripts/check-release-config.cjs chrome
+
+      - name: Build Chrome package
+        run: node scripts/prepare-browser-release.cjs chrome
+
+      - name: Submit to Chrome Web Store
+        run: node scripts/publish-chrome.cjs
+
+      - name: Attach Chrome package to GitHub release
+        run: gh release upload "${{ needs.release-version.outputs.tag }}" release/chrome-extension.zip --clobber
+
+  release-firefox:
+    name: Build and publish Firefox
+    needs: release-version
+    if: needs.release-version.outputs.version != ''
+    runs-on: ubuntu-latest
+    env:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout released version
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-version.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Check Firefox publishing configuration
+        run: node scripts/check-release-config.cjs firefox
+
+      - name: Build Firefox package and source archive
+        run: node scripts/prepare-browser-release.cjs firefox
+
+      - name: Submit to AMO
+        run: >-
+          npx web-ext sign
+          --source-dir release/firefox
+          --artifacts-dir web-ext-artifacts
+          --channel listed
+          --upload-source-code release/firefox-source.zip
+          --api-key "$AMO_JWT_ISSUER"
+          --api-secret "$AMO_JWT_SECRET"
+
+      - name: Attach signed Firefox package to GitHub release
+        run: gh release upload "${{ needs.release-version.outputs.tag }}" web-ext-artifacts/*.xpi --clobber

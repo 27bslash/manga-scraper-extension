@@ -2,6 +2,7 @@ import TextField from "@mui/material/TextField";
 import { matchSorter } from "match-sorter";
 import { useState, useEffect } from "react";
 import Manga from "../../types/manga";
+import { isMangaUnread } from "../../utils/mangaUtils";
 
 const Search = (props: any) => {
   const storageLocal = globalThis?.chrome?.storage?.local;
@@ -27,7 +28,7 @@ const Search = (props: any) => {
           setM(mangaList);
         } else {
           console.log("un read search");
-          setM(mangaList.filter((x: Manga) => !x.read));
+          setM(mangaList.filter(isMangaUnread));
         }
       });
       if (m) {

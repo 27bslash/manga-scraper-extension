@@ -8,17 +8,21 @@ module.exports = {
       "@semantic-release/exec",
       {
         prepareCmd:
-          "node scripts/set-extension-version.cjs ${nextRelease.version} && INLINE_RUNTIME_CHUNK=false npx craco build && zip -r source.zip src manifest public package.json package-lock.json craco.config.ts tsconfig.json vite.config.ts README.md",
-        publishCmd:
-          'npx web-ext sign --source-dir build --artifacts-dir web-ext-artifacts --channel listed --upload-source-code source.zip --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"',
+          "node scripts/set-extension-version.cjs ${nextRelease.version} && node scripts/write-release-output.cjs ${nextRelease.version}",
       },
     ],
     [
       "@semantic-release/git",
       {
-        assets: ["public/manifest.json"],
+        assets: [
+          "package.json",
+          "package-lock.json",
+          "manifest/manifest.chrome.json",
+          "manifest/manifest.firefox.json",
+          "public/manifest.json",
+        ],
         message:
-          "chore(release): ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}",
+          "chore: release ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}",
       },
     ],
     [
@@ -26,16 +30,6 @@ module.exports = {
       {
         successComment: false,
         failComment: false,
-        assets: [
-          {
-            path: "web-ext-artifacts/*.xpi",
-            label: "Firefox signed extension",
-          },
-          {
-            path: "source.zip",
-            label: "AMO source archive",
-          },
-        ],
       },
     ],
   ],

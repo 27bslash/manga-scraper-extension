@@ -6,11 +6,24 @@ import Manga, { AllManga } from "../../../types/manga";
 import MListItem from "./list-item/manga-list-item";
 import MangaListItemControls from "./manga-list-controls";
 import SearchResults from "../../search/searchResults";
+import { isMangaUnread } from "../../../utils/mangaUtils";
+import EmptyListOnboarding from "./empty-list-onboarding";
 
 interface ListProps {
   allManga?: AllManga[];
   demoMangaList?: Manga[];
 }
+
+type ChapterUpdate = {
+  title: string;
+  chapter?: string;
+  current_source?: string;
+  link?: string;
+  latest?: string;
+  latest_link?: string;
+  time_updated?: number;
+  read?: boolean;
+};
 
 export default function UserMangaList(props: ListProps) {
   const runtime = globalThis?.chrome?.runtime;
@@ -39,35 +52,110 @@ export default function UserMangaList(props: ListProps) {
     }
     storageLocal.set({ "manga-list": list });
   };
-  const syncList = (list: Manga[]) => {
-    setStoredMangaList(list);
-    updateDatabase("update", list);
+  const sendChapterUpdates = (updates: ChapterUpdate[]) => {
+    if (!runtime?.sendMessage || updates.length === 0) return;
+    runtime.sendMessage(
+      { type: "updateChapter", data: { updates } },
+      (response) => {
+        console.log(`chapter batch (${updates.length})`, response);
+      },
+    );
   };
-  const updateMangaByTitle = (title: string, updater: (m: Manga) => void) => {
+  const chapterUpdateFor = (
+    manga: Manga,
+    source: string,
+  ): ChapterUpdate | null => {
+    const activeSource = manga.sources?.[source];
+    if (!activeSource) return null;
+    return {
+      title: manga.title,
+      chapter: String(manga.chapter),
+      current_source: manga.current_source,
+      link: activeSource.url,
+      latest: activeSource.latest,
+      latest_link: activeSource.latest_link,
+      time_updated: activeSource.time_updated,
+    };
+  };
+  const readUpdateFor = (manga: Manga, read: boolean): ChapterUpdate | null => {
+    if (!manga.sources?.[manga.current_source]) return null;
+    return {
+      title: manga.title,
+      current_source: manga.current_source,
+      read,
+    };
+  };
+  const updateChapterForTitle = (
+    title: string,
+    source: string,
+    chapter: string,
+    read: boolean,
+  ) => {
     getStoredMangaList((mangaList) => {
+      const updates: ChapterUpdate[] = [];
       const nextList = mangaList.map((item) => {
         if (normalizeTitle(item.title) !== normalizeTitle(title)) return item;
-        const clone = {
-          ...item,
-          sources: { ...item.sources },
-        };
-        updater(clone);
+        const clone = { ...item, sources: { ...item.sources } };
+        const activeSource = clone.sources[source];
+        if (!activeSource) return item;
+        clone.chapter = chapter;
+        clone.read = read;
+        activeSource.chapter = chapter;
+        const update = chapterUpdateFor(clone, source);
+        if (update) updates.push({ ...update, read });
         return clone;
       });
-      syncList(nextList);
+      setStoredMangaList(nextList);
+      sendChapterUpdates(updates);
+      sortData();
+      updateShowAll(nextList);
+    });
+  };
+  const setMangaSource = (title: string, source: string) => {
+    getStoredMangaList((mangaList) => {
+      const updates: ChapterUpdate[] = [];
+      const nextList = mangaList.map((item) => {
+        if (normalizeTitle(item.title) !== normalizeTitle(title)) return item;
+        const nextItem = {
+          ...item,
+          current_source: source,
+          sources: { ...item.sources },
+        };
+        nextItem.read = !isMangaUnread(nextItem);
+        updates.push({
+          title: item.title,
+          current_source: source,
+          read: nextItem.read,
+        });
+        return nextItem;
+      });
+      setStoredMangaList(nextList);
+      sendChapterUpdates(updates);
       sortData();
       updateShowAll(nextList);
     });
   };
   const markMangaAsRead = (title: string, source: string) => {
-    updateMangaByTitle(title, (element) => {
-      const activeSource = element.sources[source];
-      if (!activeSource) return;
+    getStoredMangaList((mangaList) => {
+      const updates: ChapterUpdate[] = [];
+      const nextList = mangaList.map((item) => {
+        if (normalizeTitle(item.title) !== normalizeTitle(title)) return item;
+        const clone = { ...item, sources: { ...item.sources } };
+        const activeSource = clone.sources[source];
+        if (!activeSource) return item;
 
-      element.read = true;
-      element.chapter = activeSource.latest;
-      activeSource.chapter = activeSource.latest;
-      activeSource.url = activeSource.latest_link;
+        clone.read = true;
+        clone.chapter = activeSource.latest;
+        activeSource.chapter = activeSource.latest;
+        activeSource.url = activeSource.latest_link;
+        const update = chapterUpdateFor(clone, source);
+        if (update) updates.push({ ...update, read: true });
+        return clone;
+      });
+      setStoredMangaList(nextList);
+      sendChapterUpdates(updates);
+      sortData();
+      updateShowAll(nextList);
     });
   };
   useEffect(() => {
@@ -79,7 +167,7 @@ export default function UserMangaList(props: ListProps) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const updateShowAll = (data: Manga[] = []) => {
     if (!data) data = totalData;
-    const filteredData = data.filter((x: Manga) => !x.read);
+    const filteredData = data.filter(isMangaUnread);
     console.log("filtered data  print", filteredData);
     if (filteredData.length === 0) {
       setShowAll(true);
@@ -126,41 +214,49 @@ export default function UserMangaList(props: ListProps) {
       (manga: Manga) => !checked.includes(manga["title"]),
     );
     setTotalData(newData);
-    syncList(newData);
+    setStoredMangaList(newData);
+    updateDatabase("update", newData);
     sortData(showAll);
     setDeletePrompt(false);
   };
 
   const updateRead = (b: boolean) => {
     getStoredMangaList((mangaList) => {
-      mangaList.forEach((manga: Manga, i: number) => {
+      const updates: ChapterUpdate[] = [];
+      mangaList.forEach((manga: Manga) => {
         const currentSource = manga["current_source"];
-        for (let check of checked) {
+        const activeSource = manga.sources[currentSource];
+        if (!activeSource) return;
+        let matched = false;
+        for (const check of checked) {
           const checkTitle = check.toLowerCase().replace(/\s/g, "-");
-          if (checkTitle === manga["title"]) {
-            if (b) {
-              console.log("set read true", manga);
-              manga.read = true;
-              manga.chapter = manga.latest;
-              manga.sources[currentSource]["chapter"] =
-                manga.sources[currentSource]["latest"];
-            } else {
-              manga.read = false;
-              manga.chapter = "1";
-              manga.sources[currentSource]["chapter"] = "1";
-            }
+          if (checkTitle !== manga["title"]) continue;
+          matched = true;
+          if (b) {
+            console.log("set read true", manga);
+            manga.read = true;
+            manga.chapter = manga.latest;
+            activeSource["chapter"] = activeSource["latest"];
+          } else {
+            manga.read = false;
+            manga.chapter = "1";
+            activeSource["chapter"] = "1";
           }
         }
+        if (!matched) return;
+        const update = chapterUpdateFor(manga, currentSource);
+        if (update) updates.push({ ...update, read: b });
       });
       console.log("manga set local storage list", mangaList);
       setChecked([]);
       setCheckAll(false);
-      syncList(mangaList);
+      setStoredMangaList(mangaList);
+      sendChapterUpdates(updates);
       sortData(showAll);
       updateShowAll(mangaList);
     });
   };
-  const updateDatabase = (type: string, data: Manga[]) => {
+  const updateDatabase = (type: string, data: unknown) => {
     if (!runtime?.sendMessage) {
       return;
     }
@@ -191,15 +287,7 @@ export default function UserMangaList(props: ListProps) {
       try {
         setTotalData(mangaList);
         if (!nextShowAll) {
-          const unread = mangaList.filter((x: Manga) => {
-            if (x.sources[x.current_source].chapter) {
-              return (
-                +x.sources[x.current_source].chapter <
-                +x.sources[x.current_source].latest
-              );
-            }
-            return false;
-          });
+          const unread = mangaList.filter(isMangaUnread);
           // const filtered = mangaList.filter((x: Manga) => !x.read);
 
           setData(unread);
@@ -217,27 +305,24 @@ export default function UserMangaList(props: ListProps) {
     getStoredMangaList((mangalist) => {
       let didChange = false;
       const changedTitles: string[] = [];
+      const updates: ChapterUpdate[] = [];
       mangalist.forEach((x: Manga) => {
-        if (
-          x.chapter === x.latest ||
-          +x.sources[x.current_source].chapter >=
-            +x.sources[x.current_source].latest
-        ) {
-          if (!x.read) {
-            x.read = true;
-            changedTitles.push(x.title);
-            didChange = true;
-          }
-        } else if (x.read) {
-          x.read = false;
-          didChange = true;
-          changedTitles.push(x.title);
-        }
+        const shouldBeRead = !isMangaUnread(x);
+        if (shouldBeRead === Boolean(x.read)) return;
+        x.read = shouldBeRead;
+        changedTitles.push(x.title);
+        const update = readUpdateFor(x, shouldBeRead);
+        if (update) updates.push(update);
+        didChange = true;
       });
       if (didChange) {
         console.log("something changed updating database ", changedTitles);
         setStoredMangaList(mangalist);
-        updateDatabase("update", mangalist);
+        if (updates.length === changedTitles.length) {
+          sendChapterUpdates(updates);
+        } else {
+          updateDatabase("update", mangalist);
+        }
         sortData(showAll);
       }
     });
@@ -292,7 +377,8 @@ export default function UserMangaList(props: ListProps) {
         console.log("already in list");
       } else {
         mangaList.push(mObject);
-        syncList(mangaList);
+        setStoredMangaList(mangaList);
+        updateDatabase("insert", mObject);
       }
       setUpdated(!updated);
     });
@@ -346,7 +432,9 @@ export default function UserMangaList(props: ListProps) {
             deleting={deletePrompt}
           />
           <List dense sx={{ width: "100%", p: 0 }}>
-            {data.map((value, key: number) => {
+            {totalData.length === 0 ? (
+              <EmptyListOnboarding />
+            ) : data.map((value, key: number) => {
               if (!value.title) return null;
               return (
                 <MListItem
@@ -355,7 +443,8 @@ export default function UserMangaList(props: ListProps) {
                   checked={checked}
                   idx={key}
                   mangaList={totalData}
-                  onMangaUpdate={updateMangaByTitle}
+                  onChapterSelect={updateChapterForTitle}
+                  onSourceChange={setMangaSource}
                   onMarkRead={markMangaAsRead}
                   onLinkClicked={() =>
                     runtime?.sendMessage?.({ type: "linkClicked" })

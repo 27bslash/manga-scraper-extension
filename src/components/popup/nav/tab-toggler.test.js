@@ -3,7 +3,7 @@ import TabToggler from "./tab-toggler";
 
 const makeManga = (read) => ({
   title: "series-a",
-  chapter: "1",
+  chapter: read ? "2" : "1",
   latest: "2",
   link: "https://example.com",
   domain: "example.com",
@@ -14,7 +14,7 @@ const makeManga = (read) => ({
     any: {
       url: "https://example.com/1",
       latest: "2",
-      chapter: "1",
+      chapter: read ? "2" : "1",
       latest_link: "https://example.com/2",
       time_updated: 0,
       old_chapters: {},

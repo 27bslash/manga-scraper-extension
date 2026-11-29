@@ -13,7 +13,13 @@ interface MListItemProps {
   checked: any;
   handleToggle: (value: number, title: string) => void;
   mangaList: Manga[];
-  onMangaUpdate: (title: string, updater: (m: Manga) => void) => void;
+  onChapterSelect: (
+    title: string,
+    source: string,
+    chapter: string,
+    read: boolean,
+  ) => void;
+  onSourceChange: (title: string, source: string) => void;
   onMarkRead: (title: string, source: string) => void;
   onLinkClicked: () => void;
 }
@@ -49,15 +55,14 @@ const MListItem = (props: MListItemProps) => {
       ? +newChapter
       : +mangaListItem.sources[currSource].chapter;
 
-    props.onMangaUpdate(props.data.title, (element) => {
-      const source = element.sources[currSource];
-      element.chapter = newChapter || source.chapter;
-      source.chapter = newChapter || source.chapter;
-      if (newChapter) {
-        element.read = selectedChapterNum >= latestChapter;
-      }
-      console.log("updated chapter selection", element.title, newChapter);
-    });
+    if (newChapter) {
+      props.onChapterSelect(
+        props.data.title,
+        currSource,
+        newChapter,
+        selectedChapterNum >= latestChapter,
+      );
+    }
 
     if (newChapter && selectedChapterNum < latestChapter) {
       setUpdateReadStatus(true);
@@ -130,9 +135,7 @@ const MListItem = (props: MListItemProps) => {
 
   const updateCurrentSource = (key: string) => {
     try {
-      props.onMangaUpdate(props.data.title, (element) => {
-        element.current_source = key;
-      });
+      props.onSourceChange(props.data.title, key);
       console.log("set current source", key, props.data.title);
       setCurrentSource(key);
     } catch (e) {
